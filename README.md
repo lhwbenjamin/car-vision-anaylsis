@@ -20,6 +20,9 @@ car-vision-analytics/
 │   └── car_specs.csv        # Kaggle "Car Specification Dataset" (you place it here)
 ├── models/
 │   └── car_resnet50.pth     # trained CV checkpoint (created by train.py on Colab)
+├── reports/
+│   ├── figures/
+│   └── FINDINGS.md          # anaylsis.ipynb findings and outputs
 ├── utils/
 │   └── specs_matcher.py     # CSV cleaning, fuzzy matching, engineered features
 ├── train.py                 # ResNet50 transfer learning (run on Colab GPU)
