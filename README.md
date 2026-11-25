@@ -63,6 +63,9 @@ Cleans/standardizes the ~54 raw columns (cc→L, mixed MPG/L-100km formats, lbs�
 - brand & engine-technology leaderboards (Turbo vs Naturally Aspirated vs Hybrid)
 - `RandomForestRegressor` + `XGBRegressor` predicting **fuel consumption** and **acceleration** (R², RMSE, feature importances)
 
+> [!TIP]
+> **Don't want to run the notebook?** View all exported charts, macro market insights, and feature importance results directly in **[`reports/FINDINGS.md`](reports/FINDINGS.md)**.
+
 **Dashboard — single-car inspection**
 
 ```bash
