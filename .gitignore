@@ -1,0 +1,26 @@
+data/*
+!data/.gitkeep
+models/*
+!models/.gitkeep
+
+
+new_update_1/
+others/
+
+# VS Code settings
+.vscode/
+*.code-workspace
+
+# Vitural env
+venv/
+.venv/
+env/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS
+.DS_Store
+Thumbs.db

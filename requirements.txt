@@ -1,0 +1,32 @@
+# ============================================================
+# Car Vision Analytics - dependencies
+# Python 3.10+ recommended (train.py is designed for Colab GPU,
+# the rest runs fine on CPU).
+# ============================================================
+
+# --- Computer Vision / deep learning (train.py + app.py photo mode) ---
+torch
+torchvision
+datasets            # Hugging Face `datasets` (Stanford Cars loader)
+pillow
+
+# --- Data science core (analysis.ipynb, utils/specs_matcher.py) ---
+pandas
+numpy
+scikit-learn
+xgboost
+
+# --- Visualization ---
+plotly
+seaborn
+matplotlib
+
+# --- Fuzzy car-name matching (CV label / user query -> spec row) ---
+rapidfuzz
+
+# --- Interactive dashboard (app.py) ---
+streamlit
+
+# --- Notebook runtime (for opening/running analysis.ipynb) ---
+jupyter
+ipykernel
