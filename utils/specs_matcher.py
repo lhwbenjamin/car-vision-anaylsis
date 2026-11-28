@@ -406,7 +406,7 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
     hp = series("power_hp").map(_first_float)
     hp = hp.fillna(series("power_bhp").map(_first_float))
     hp = hp.fillna(series("power_kw").map(lambda v: _first_float(v) * 1.34102))
-    df["horsepower"] = hp
+    df["horsepower"] = hp.where(hp < 2000, np.nan)
 
     torque = series("torque_nm").map(_first_float)
     torque = torque.fillna(series("torque_lbft").map(lambda v: _first_float(v) * LBFT_TO_NM))
@@ -481,7 +481,22 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
     ]
 
     # Drop rows without any identity (safety net for dirty CSVs)
-    df = df[df["make"].str.len() > 0].reset_index(drop=True)
+    # Condition 1: Safety net for missing identifiers
+    cond_identity = df["make"].str.len() > 0
+
+    # Condition 2: Custom fuel economy filter (limits normal cars to 25L, relaxes for legendary Benzes)
+    cond_fuel = (df['fuel_l100km'] <= 25) | \
+                (df['full_name'].str.lower().str.contains('benz|ssk|grosser', na=False) & (df['fuel_l100km'] <= 50))
+
+    # Condition 3: Horsepower filter (caps normal cars at 1300 hp, allows hypercars like Bugatti/Koenigsegg, preserves NaNs)
+    cond_horsepower = (df['horsepower'] <= 1300) | \
+                      (df['make'].str.lower().isin(['bugatti', 'koenigsegg'])) | \
+                      (df['horsepower'].isna())
+
+    # Condition 4: Wipes out the 833 Audi TT RS while fully preserving Koenigsegg (259) and AMG One (359)
+    cond_hp_liter = (df['hp_per_liter'] <= 400) | (df['hp_per_liter'].isna())
+
+    df = df[cond_identity & cond_fuel & cond_horsepower & cond_hp_liter].reset_index(drop=True)
     return df
 
 
