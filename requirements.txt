@@ -15,6 +15,7 @@ pandas
 numpy
 scikit-learn
 xgboost
+shap
 
 # --- Visualization ---
 plotly
