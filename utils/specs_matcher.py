@@ -441,7 +441,7 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
             if not np.isnan(val):
                 wltp.append(val)
         if wltp:
-            return float(np.mean(pair))
+            return float(np.mean(wltp))
 
         return np.nan
 
@@ -470,9 +470,12 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
 
     # --- engineered features ----------------------------------------------
     mask = (df["displacement_l"] > 0.3) & (df["horsepower"] > 0)
-    df["hp_per_liter"] = np.where(
-        mask, df["horsepower"] / df["displacement_l"], np.nan
-    )
+    df["hp_per_liter"] = np.where(mask, df["horsepower"] / df["displacement_l"], np.nan)
+
+    df["hp_per_ton"] = (df["horsepower"] / df["curb_weight_kg"].replace(0, np.nan)) * 1000
+    df["torque_per_ton"] = (df["torque_nm"] / df["curb_weight_kg"].replace(0, np.nan)) * 1000
+    df["hp_to_torque_ratio"] = df["horsepower"] / df["torque_nm"].replace(0, np.nan)
+
     df["efficiency_score"] = compute_efficiency_score(df)
 
     # --- fuzzy-matching key ------------------------------------------------
@@ -480,7 +483,7 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
         build_match_key(mk, md) for mk, md in zip(df["make"], df["model"])
     ]
 
-    # Drop rows without any identity (safety net for dirty CSVs)
+    # --- drop rows (safety net for dirty CSVs) -----------------------------
     # Condition 1: Safety net for missing identifiers
     cond_identity = df["make"].str.len() > 0
 
