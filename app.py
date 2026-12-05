@@ -1,7 +1,7 @@
 """
 app.py - Streamlit dashboard: single-car inspection + macro market context.
 
-Two input modes:
+Three input modes:
   1. Manual Search (default, works immediately - no CV model needed):
      free-text fuzzy search or brand/model browse over data/car_specs.csv.
   2. Photo Recognition (requires models/car_resnet50.pth from train.py):
@@ -9,6 +9,12 @@ Two input modes:
      labels -> the label is fuzzy-matched to a spec sheet row.
      If the weights are missing the app shows a friendly notice and
      invites the user to use Manual Search instead of crashing.
+  3. AI Car Advisor (RAG):
+     natural-language car search -> FAISS retrieves top-K matches via
+     multilingual MiniLM embeddings -> HKUST GPT-4o-mini filters specs
+     and recommends best fits.
+     If the index files or API key are missing the app shows a friendly
+     notice instead of crashing.
 
 For the selected car the dashboard shows:
   - spec metrics (HP, torque, 0-100, fuel, HP/litre, efficiency score)
@@ -16,11 +22,10 @@ For the selected car the dashboard shows:
     prominent STAR marker
   - market percentile rankings (HP, acceleration, fuel economy)
   - HP-per-litre vs brand average and top market competitors
+  - one-click AI RAG competitor recommendation (when API key is provided)
 
 Run from the project root:  streamlit run app.py
 """
-
-from __future__ import annotations
 
 import os
 
@@ -37,17 +42,21 @@ from utils.specs_matcher import (
     percentile_rank,
     brand_average,
 )
+from utils.rag_advisor import CarRAGAdvisor
 
 MODEL_PATH = os.path.join("models", "car_resnet50.pth")
+FAISS_INDEX_PATH = os.path.join("models", "car_faiss.index")
+ENRICHED_CSV_PATH = os.path.join("data", "car_specs_enriched.csv")
 
 MODE_MANUAL = "manual"
 MODE_IMAGE = "image"
+MODE_RAG = "rag"
 
 GOLD = "#FFD700"
 
 # ----------------------------------------------------------------- page setup
 st.set_page_config(
-    page_title="Car Vision Analytics",
+    page_title="Car Vision Analytics & AI Advisor",
     page_icon="🚗",
     layout="wide",
 )
@@ -58,8 +67,17 @@ def get_specs() -> pd.DataFrame:
     """Load & standardize the spec table once (cached across reruns)."""
     return load_specs("data/car_specs.csv")
 
+@st.cache_resource
+def get_rag_advisor(api_key: str) -> CarRAGAdvisor:
+    """Load & cache the FAISS index, embedding model, and OpenAI client once."""
+    return CarRAGAdvisor(
+        index_path=FAISS_INDEX_PATH,
+        csv_path=ENRICHED_CSV_PATH,
+        api_key=api_key,
+    )
 
 # --------------------------------------------------------------- input modes
+# 1. Manual search / browse
 def manual_picker(specs: pd.DataFrame) -> pd.Series | None:
     """Free-text fuzzy search OR brand->model browse. Always available."""
     st.subheader("🔍 Manual car selector")
@@ -96,6 +114,7 @@ def manual_picker(specs: pd.DataFrame) -> pd.Series | None:
     return rows.iloc[0]
 
 
+# 2. Photo recognition
 def load_cv_model(path: str):
     """Load ResNet50 checkpoint (weights + class names). Cached as a resource."""
     import torch
@@ -119,11 +138,9 @@ def load_cv_model(path: str):
     )
     return model, tfm, classes
 
-
 @st.cache_resource
 def _cached_cv_model(path: str, _mtime: float):
     return load_cv_model(path)
-
 
 def predict_topk(model, tfm, classes, pil_img, topk: int = 5):
     import torch
@@ -134,7 +151,6 @@ def predict_topk(model, tfm, classes, pil_img, topk: int = 5):
     probs = torch.softmax(logits[0], dim=0)
     values, indices = torch.topk(probs, topk)
     return [(classes[i], float(p)) for p, i in zip(values, indices)]
-
 
 def image_recognizer(specs: pd.DataFrame) -> pd.Series | None:
     """Photo upload -> ResNet50 inference -> fuzzy link to spec sheet."""
@@ -200,6 +216,57 @@ def image_recognizer(specs: pd.DataFrame) -> pd.Series | None:
     st.caption(f"Linked to spec-sheet entry **{row['full_name']}** "
                f"(fuzzy match {score:.0f}%)")
     return row
+
+
+# 3. AI RAG Advisor
+def rag_advisor_mode() -> None:
+    """Natural-language semantic car search + LLM reasoning mode."""
+    st.subheader("🤖 AI Smart Car Spec Advisor (RAG)")
+    st.markdown(
+        "Describe your car-buying needs in natural language. The system uses **FAISS vector search** "
+        "to retrieve the closest matching models from the database, followed by an **LLM** for strict criteria filtering and expert recommendations."
+    )
+
+    if not (os.path.exists(FAISS_INDEX_PATH) and os.path.exists(ENRICHED_CSV_PATH)):
+        st.error(
+            f"Vector index files not found (`{FAISS_INDEX_PATH}` or `{ENRICHED_CSV_PATH}`). "
+            "Please run the index-building script first to generate the index files."
+        )
+        return
+
+    api_key = st.session_state.get("hkust_api_key", "")
+    gpt_model = st.session_state.get("gpt_model", "gpt-4o-mini")
+    top_k = st.session_state.get("rag_top_k", 10)
+
+    if not api_key:
+        st.info("👈 Please enter your **HKUST / OpenAI API Key** in the left sidebar to launch the AI Advisor.")
+        return
+
+    advisor = get_rag_advisor(api_key)
+
+    user_query = st.text_input(
+        "Describe the car specifications or features you are looking for:",
+        placeholder="e.g., I want a fuel-efficient, manual transmission wagon or SUV suitable for family road trips"
+    ).strip()
+
+    if st.button("🔍 Analyze & Recommend", type="primary") and user_query:
+        with st.spinner(f"Retrieving and analyzing from {len(advisor.df):,} car records..."):
+            answer, matched_cars = advisor.ask(
+                user_query, top_k=top_k, gpt_model=gpt_model
+            )
+
+        st.subheader("💡 AI Advisor Recommendation & Analysis")
+        st.markdown(answer)
+
+        with st.expander(f"📊 View Raw Data of Top {top_k} Candidate Cars Retrieved by FAISS"):
+            display_cols = [
+                c for c in [
+                    "make", "model", "year", "horsepower",
+                    "fuel_l100km", "similarity_score", "doc_text"
+                ]
+                if c in matched_cars.columns
+            ]
+            st.dataframe(matched_cars[display_cols], use_container_width="stretch")
 
 
 # ----------------------------------------------------------------- analytics
@@ -342,6 +409,24 @@ def render_car_analytics(row: pd.Series, specs: pd.DataFrame) -> None:
         st.plotly_chart(fig2, use_container_width='stretch')
         st.caption("Gold = selected car · blue = its brand average · "
                    "green = five highest specific-output cars on the market.")
+        
+    # --- one-click AI search for class competitors of the current car ------------
+    st.divider()
+    st.subheader(f"🤖 Let AI Analyze Class Competitors for {row['full_name']}")
+    api_key = st.session_state.get("hkust_api_key", "")
+    if not api_key:
+        st.caption("💡 Enter your API Key in the left sidebar to let AI recommend competitors with similar specs in one click.")
+    elif os.path.exists(FAISS_INDEX_PATH) and os.path.exists(ENRICHED_CSV_PATH):
+        if st.button(f"✨ Find Alternative Models with Similar Specs to {row['full_name']}"):
+            advisor = get_rag_advisor(api_key)
+            auto_query = (
+                f"I am currently looking at the {row['full_name']} (approx. {row['horsepower']} HP, "
+                f"fuel consumption {row['fuel_l100km']} L/100km, {row['drive_type']}). "
+                "Please recommend and compare 3 competitors from other brands in the database with the closest specs and market positioning."
+            )
+            with st.spinner("AI is retrieving class competitors and writing a comparison analysis..."):
+                answer, _ = advisor.ask(auto_query, top_k=10)
+            st.markdown(answer)
 
 
 # --------------------------------------------------------------------- main
@@ -364,10 +449,11 @@ def main() -> None:
         st.header("Input mode")
         mode = st.radio(
             "How do you want to pick a car?",
-            [MODE_MANUAL, MODE_IMAGE],
+            [MODE_MANUAL, MODE_IMAGE, MODE_RAG],
             format_func={
                 MODE_MANUAL: "🔍 Manual search / browse",
                 MODE_IMAGE: "📷 Photo recognition",
+                MODE_RAG: "🤖 AI RAG Advisor",
             }.get,
         )
         st.caption(
@@ -379,11 +465,29 @@ def main() -> None:
             "train it with `train.py` on Google Colab."
         )
 
+        # Add AI Advisor Settings section to the sidebar
+        st.divider()
+        st.header("🤖 AI Advisor Settings")
+        st.text_input(
+            "HKUST / OpenAI API Key",
+            type="password",
+            key="hkust_api_key",
+            help="Enter your API key to enable the 'AI RAG Advisor' and the 'Class Competitor Analysis' at the bottom of the single-car page."
+        )
+        if mode == MODE_RAG:
+            st.selectbox("Select GPT Model", ["gpt-4o-mini", "gpt-4o"], key="gpt_model")
+            st.slider("FAISS Retrieval Candidates (Top-K)", 3, 20, 10, key="rag_top_k")
+
+
     if mode == MODE_MANUAL:
         row = manual_picker(specs)
-    else:
+    elif mode == MODE_IMAGE:
         row = image_recognizer(specs)
+    elif mode == MODE_RAG:
+        rag_advisor_mode()
+        return
 
+    
     if row is None:
         st.stop()
 
