@@ -106,18 +106,17 @@ Use **Manual Search mode** right away: free-text search (*"BMW M3"*, *"Ferrari 4
 
 The checkpoint contains the weights **and the class-label mapping**, so `app.py` can translate predictions into names like *"Ferrari 458 Italia Coupe 2012"* and fuzzy-match them to a spec-sheet row. Until the file exists, the dashboard simply shows a friendly notice and points you to Manual Search.
 
----
 ## 4 · Unlock AI Car Advisor (RAG) (optional, Local CPU)
 
 Combines **dense vector retrieval** with an **LLM reasoning layer** so users can query the spec database in natural language (including Chinese, English, or mixed queries) with strict numerical filtering (e.g., *"2018+ manual SUV under 7.5 L/100km"*).
 
-1. **Build the FAISS vector index** (one-time offline step, ~3–5 min on CPU after first model download):
+1. **Build the FAISS vector index** (one-time offline step, ~40 min on CPU after first model download):
 
    ```bash
-   python build_index.py
+   python build_rag_index.py
    ```
 
-   This preserves original row indices (`org_idx`) during spec cleaning so `car_specs_enriched.csv` aligns 1:1 with the 384-dim normalized `float32` vectors stored in `data/car.index`.
+   This preserves original row indices (`org_idx`) during spec cleaning so `car_specs_enriched.csv` aligns 1:1 with the 384-dim normalized `float32` vectors stored in `models/car_faiss.index`.
 
 2. **Provide your API Key & launch the app:**
    Run `streamlit run app.py`, switch to **🤖 AI RAG Advisor** in the sidebar, and enter your **HKUST Azure-OpenAI / OpenAI API Key** (or pre-set `HKUST_API_KEY` / `OPENAI_API_KEY` as an environment variable).
