@@ -41,6 +41,19 @@ import numpy as np
 import pandas as pd
 from rapidfuzz import process, fuzz
 
+from .parsers import (
+    _first_float,
+    _is_missing,
+    detect_engine_type,
+    extract_year,
+    parse_cylinders,
+    parse_displacement,
+    parse_top_speed_kmh,
+    parse_weight_kg,
+    parse_fuel_l100km,
+    parse_cylinder_layout
+)
+
 DEFAULT_CSV = "data/car_specs.csv"
 
 # ---------------------------------------------------------------- constants
@@ -50,7 +63,6 @@ LBS_TO_KG = 0.453592
 MPH_TO_KMH = 1.60934
 
 # Robust column mapping: normalized key -> list of acceptable raw names
-# (first hit wins; extend the lists if the upstream CSV renames columns).
 COLUMN_ALIASES = {
     "make":             ["company", "make", "brand", "manufacturer"],
     "model":            ["serie", "model_name", "model_trim", "serie_name"],
@@ -83,195 +95,9 @@ COLUMN_ALIASES = {
     "power_pack":       ["power_pack", "battery"],
     "ev_range":         ["ev_range", "range"],
     "spec_summary":     ["specification_summary", "summary"],
+    "segment":          ["segment"],
+    "body_style":       ["body_style"],
 }
-
-# ------------------------------------------------------------- value parsers
-def _is_missing(value) -> bool:
-    # if value is None:
-    #     return True
-    # if isinstance(value, float) and np.isnan(value):
-    #     return True
-
-    # pd.isna == None + np.nan
-    if pd.isna(value):
-        return True
-    
-    if str(value).strip() == "":
-        return True
-    return False
-
-
-def _first_float(value):
-    """Extract the first float from a messy string like '260 HP @ 5250 RPM'."""
-    if _is_missing(value):
-        return np.nan
-    s = str(value).replace(",", "")
-    m = re.search(r"[-+]?\d+\.?\d*", s)
-    return float(m.group()) if m else np.nan
-
-
-def parse_displacement(value):
-    """'4942 cm3' -> 4.942 (liters)."""
-    v = _first_float(value)
-    # Column stores cc; guard against rows already in liters (e.g. '3.5 L').
-    return v / 1000.0 if v > 15 else v
-
-
-def parse_acceleration(value):
-    """'5.6 s' -> 5.6 (seconds, 0-100 km/h)."""
-    return _first_float(value)
-
-
-def parse_fuel_l100km(value):
-    """
-    Normalize mixed formats to L/100km (lower = more economical).
-
-    Handles:
-      '27.4 mpg US (8.6 L/100Km)'  -> 8.6   (explicit L/100km wins)
-      '11.8 mpg US (19.9 L/100Km)' -> 19.9
-      '27.4 mpg'                   -> 235.215 / 27.4
-      '8.6 L/100km'                -> 8.6
-      bare number: values < 15 are read as L/100km, otherwise as mpg.
-    """
-    if _is_missing(value):
-        return np.nan
-    s = str(value)
-
-    # 1. have L/100Km
-    m = re.search(r"([\d.]+)\s*L\s*/\s*100", s, re.IGNORECASE)
-    if m:
-        return float(m.group(1))
-
-    # 2. only mpg
-    m = re.search(r"([\d.]+)\s*mpg", s, re.IGNORECASE)
-    if m:
-        mpg = float(m.group(1))
-        return MPG_TO_L100 / mpg if mpg > 0 else np.nan
-    
-    # 3. Electric efficiency (km/L or kWh/100km) is out of scope -> NaN
-    if re.search(r"(?:kWh|km\s*/\s*(?:L|l)|Le/100)", s, re.IGNORECASE):
-        return np.nan
-
-    v = _first_float(s)
-    if np.isnan(v):
-        return np.nan
-    return v if v < 15 else MPG_TO_L100 / v
-
-
-def parse_weight_kg(value):
-    """'3175 lbs (1440 kg)' -> 1440.0 (prefers the metric parenthetical)."""
-    if _is_missing(value):
-        return np.nan
-    s = str(value)
-
-    m = re.search(r"([\d,.]+)\s*kg", s, re.IGNORECASE)
-    if m:
-        return float(m.group(1).replace(",", ""))
-    
-    m = re.search(r"([\d,.]+)\s*lbs", s, re.IGNORECASE)
-    if m:
-        return float(m.group(1).replace(",", "")) * LBS_TO_KG
-    
-    return np.nan
-
-
-def parse_top_speed_kmh(value):
-    """'140 mph (225 km/h)' -> 225.0."""
-    if _is_missing(value):
-        return np.nan
-    s = str(value)
-
-    m = re.search(r"([\d,.]+)\s*km\s*/\s*h", s, re.IGNORECASE)
-    if m:
-        return float(m.group(1).replace(",", ""))
-    
-    m = re.search(r"([\d,.]+)\s*mph", s, re.IGNORECASE)
-    if m:
-        return float(m.group(1).replace(",", "")) * MPH_TO_KMH
-    
-    return np.nan
-
-
-def parse_cylinders(value):
-    """'V8' -> 8, 'Inline 6' -> 6, '(W12)' -> 12."""
-    if _is_missing(value):
-        return np.nan
-    # Avoid misreading '32V' valve counts: the cylinders column uses layouts
-    # like V8 / I4 / W12 / Inline 6, so any standalone number works.
-    m = re.search(r"(\d+)", str(value))
-    return float(m.group(1)) if m else np.nan
-
-
-def extract_year(full_name, production_years=None):
-    """
-    Derive a representative model year from production years or the car's full name.
-
-    1. Prioritize `production_years` (e.g., '2016, 2017, ..., 2023') and return the midpoint.
-    2. Fall back to `full_name`, checking for parenthesized year ranges (e.g., '(2006-2008)'
-       or '(2016-Present)') or a leading 4-digit year (e.g., '2013 Mercedes-Benz...').
-    """
-    # 1. Extract all years from production_years and return the midpoint
-    if not _is_missing(production_years):
-        years = [int(y) for y in re.findall(r"\b(19\d{2}|20\d{2})\b", str(production_years))]
-        if years:
-            return int((min(years) + max(years)) / 2)
-
-    # 2. Fall back to full_name: check parenthesized year ranges or a leading year
-    if not _is_missing(full_name):
-        s = str(full_name).replace("Present", "2026").replace("present", "2026").strip()
-        
-        # Match year ranges inside parentheses, e.g., (2006-2008) or (2016-2026)
-        m = re.search(r"\((19\d{2}|20\d{2})\s*[-\u2013]\s*(19\d{2}|20\d{2})\)", s)
-        if m:
-            return int((int(m.group(1)) + int(m.group(2))) / 2)
-            
-        # Match a 4-digit year at the very beginning, e.g., "2013 Mercedes-Benz..."
-        m = re.match(r"^(\d{4})\b", s)
-        if m:
-            return int(m.group(1))
-
-    return np.nan
-
-
-# ------------------------------------------------- engine / aspiration type
-def detect_engine_type(row: dict) -> str:
-    """
-    Classify the powertrain into one of:
-    Electric / Hybrid / Turbo / Supercharged / Naturally Aspirated / Other.
-
-    Priority: EV bits (no displacement) -> hybrid electric motor -> turbo ->
-    supercharged -> naturally aspirated.
-    """
-    fuel = str(row.get("fuel", "") or "").lower()
-    texts = " ".join(
-        str(row.get(k, "") or "") for k in
-        ("fuel_system", "spec_summary", "power_pack", "gearbox", "drive_type")
-    ).lower()
-
-    has_e_motor = (
-        not _is_missing(row.get("e_motor_power"))
-        or not _is_missing(row.get("e_motor_torque"))
-        or "hybrid" in texts
-    )
-    has_ev_bits = (
-        "electric" in fuel
-        or not _is_missing(row.get("power_pack"))
-        or not _is_missing(row.get("ev_range"))
-    )
-    has_displacement = not _is_missing(row.get("displacement"))
-
-    if has_ev_bits and not has_displacement:
-        return "Electric"
-    if has_e_motor:
-        return "Hybrid"
-    if "turbo" in texts:
-        return "Turbo"
-    if "supercharg" in texts:
-        return "Supercharged"
-    if "naturally aspirated" in texts or "injection" in texts:
-        return "Naturally Aspirated"
-    return "Naturally Aspirated" if has_displacement else "Other"
-
 
 # ------------------------------------------------------------- name matching
 _PAREN_RE = re.compile(r"\([^)]*\)")
@@ -412,8 +238,9 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
     torque = torque.fillna(series("torque_lbft").map(lambda v: _first_float(v) * LBFT_TO_NM))
     df["torque_nm"] = torque
 
-    df["accel_0_100_s"] = series("acceleration").map(parse_acceleration)
+    df["accel_0_100_s"] = series("acceleration").map(_first_float)
     df["cylinders"] = series("cylinders").map(parse_cylinders)
+    df["cylinder_layout"] = series("cylinders").map(parse_cylinder_layout)
     df["curb_weight_kg"] = series("unladen_weight").map(parse_weight_kg)
     df["top_speed_kmh"] = series("top_speed").map(parse_top_speed_kmh)
 
@@ -451,6 +278,8 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
     df["fuel_type"] = series("fuel").astype(str).str.strip()
     df["drive_type"] = series("drive_type").astype(str).str.strip()
     df["gearbox"] = series("gearbox").astype(str).str.strip()
+    df["spec_summary"] = series("spec_summary").astype(str).str.strip()
+    df["segment"] = series("segment").astype(str).str.strip()
 
     engine_rows = pd.DataFrame(
         {
@@ -499,6 +328,8 @@ def load_specs(csv_path: str = DEFAULT_CSV) -> pd.DataFrame:
     # Condition 4: Wipes out the 833 Audi TT RS while fully preserving Koenigsegg (259) and AMG One (359)
     cond_hp_liter = (df['hp_per_liter'] <= 400) | (df['hp_per_liter'].isna())
 
+    #save index for nlp match index
+    df['org_idx'] = df.index
     df = df[cond_identity & cond_fuel & cond_horsepower & cond_hp_liter].reset_index(drop=True)
     return df
 
@@ -516,6 +347,19 @@ def brand_average(spec_df: pd.DataFrame, make: str,
                   column: str = "hp_per_liter") -> float:
     s = spec_df.loc[spec_df["make"] == make, column].dropna()
     return float(s.mean()) if not s.empty else np.nan
+
+
+def format_car_option(row) -> str:
+    """
+    Build the frontend option label for a car row:
+    '{full_name} — {spec_summary}' when a version summary exists,
+    otherwise just '{full_name}'. Never part of match_key.
+    """
+    full_name = str(row.get("full_name", "") or "").strip()
+    summary = str(row.get("spec_summary", "") or "").strip()
+    if summary.lower() in ("", "nan", "none"):
+        return full_name
+    return f"{full_name} — {summary}"
 
 
 if __name__ == "__main__":
