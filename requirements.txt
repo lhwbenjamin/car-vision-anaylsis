@@ -31,3 +31,9 @@ streamlit
 # --- Notebook runtime (for opening/running analysis.ipynb) ---
 jupyter
 ipykernel
+
+# --- NLP semantic search + RAG car advisor --- 
+sentence-transformers   # multilingual MiniLM embeddings (paraphrase-multilingual-MiniLM-L12-v2)
+faiss-cpu
+openai
+python-dotenv           # optional: read the 3 LLM variables from .env
